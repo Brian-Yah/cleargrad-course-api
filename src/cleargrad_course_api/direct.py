@@ -29,6 +29,7 @@ DEFAULT_HEADERS = {
     ),
 }
 MAX_CONCURRENT_REQUESTS = 2
+DEFAULT_CRAWL_BUDGET = 1800.0
 MAX_REQUEST_ATTEMPTS = 5
 MAX_CAPTCHA_ATTEMPTS = 8
 OFFICIAL_CHANGE_MARKERS = frozenset({"", "異動", "新增", "停開"})
@@ -363,19 +364,21 @@ async def _crawl_official_async(
 
         semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
         payload = _query_payload(target_semester, captcha)
-        remaining_pages = await asyncio.gather(
-            *[
-                _request_text(
-                    session,
-                    "POST",
-                    f"{OFFICIAL_RESULTS_URL}?page={page}",
-                    data=payload,
-                    semaphore=semaphore,
-                )
-                for page in range(2, fetch_page_count + 1)
-            ]
-        )
-        pages = [first_page, *remaining_pages]
+        pages = [first_page] + [""] * (fetch_page_count - 1)
+
+        async def fetch_page(page: int) -> None:
+            pages[page - 1] = await _request_text(
+                session, "POST", f"{OFFICIAL_RESULTS_URL}?page={page}",
+                data=payload, semaphore=semaphore,
+            )
+
+        tasks = [asyncio.create_task(fetch_page(page)) for page in range(2, fetch_page_count + 1)]
+        try:
+            await _wait_for_pages(tasks, timeout, progress)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         if any("Wrong Validation Code" in page for page in pages):
             raise DirectCrawlError("official captcha expired while course pages were fetched")
         courses = parse_course_pages(pages)
@@ -390,11 +393,34 @@ async def _crawl_official_async(
         )
 
 
+async def _wait_for_pages(
+    tasks: list[asyncio.Task[None]],
+    timeout: float,
+    progress: Callable[[str], None] | None,
+) -> None:
+    """Keep slow, progressing crawls alive but abandon a stalled batch early."""
+    pending = set(tasks)
+    total = len(tasks) + 1
+    last_report = 1
+    while pending:
+        done, pending = await asyncio.wait(
+            pending, timeout=timeout * 1.5, return_when=asyncio.FIRST_COMPLETED
+        )
+        completed = total - len(pending)
+        if not done:
+            raise DirectCrawlError(f"official crawl stalled after {completed}/{total} pages")
+        for task in done:
+            task.result()
+        if progress and (completed - last_report >= 10 or not pending):
+            progress(f"received {completed}/{total} pages")
+            last_report = completed
+
+
 def crawl_official_courses(
     *,
     semester: str | None = None,
     timeout: float = 45.0,
-    max_duration: float = 720.0,
+    max_duration: float = DEFAULT_CRAWL_BUDGET,
     max_pages: int | None = None,
     model_path: str | None = None,
     progress: Callable[[str], None] | None = None,

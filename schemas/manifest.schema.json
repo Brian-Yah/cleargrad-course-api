@@ -41,6 +41,7 @@
     "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "rawSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "validationStatus": { "const": "passed" },
+    "provisional": { "type": "boolean" },
     "warnings": { "type": "array", "items": { "type": "string" } },
     "canonicalization": {
       "type": "object",

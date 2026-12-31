@@ -7,7 +7,13 @@ import sys
 
 from .cadence import defer_cadence_after_failure, update_cadence_state
 from .constants import DEFAULT_SOURCE_BASES
-from .direct import DirectCrawlError, OFFICIAL_BASE_URL, OFFICIAL_RESULTS_URL, crawl_official_courses
+from .direct import (
+    DEFAULT_CRAWL_BUDGET,
+    DirectCrawlError,
+    OFFICIAL_BASE_URL,
+    OFFICIAL_RESULTS_URL,
+    crawl_official_courses,
+)
 from .io import FetchError, read_json, write_json
 from .publisher import (
     FetchedSnapshot,
@@ -53,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument(
         "--official-budget-seconds",
         type=float,
-        default=720.0,
+        default=DEFAULT_CRAWL_BUDGET,
         help="Maximum total official crawl time before the static fallback is used",
     )
 
@@ -73,6 +79,9 @@ def main(argv: list[str] | None = None) -> int:
     notices = hydrate_site(args.hydrate_from, args.output) if args.hydrate_from else []
     for notice in notices:
         print(f"warning: {notice}", file=sys.stderr)
+    if args.hydrate_from and not read_json(args.output / "version.json"):
+        print("published index unavailable; refusing to replace existing semesters", file=sys.stderr)
+        return 1
     source_bases = tuple(args.source_bases or DEFAULT_SOURCE_BASES)
     try:
         direct_failure: str | None = None
@@ -118,6 +127,9 @@ def main(argv: list[str] | None = None) -> int:
                     semester=args.semester,
                     timeout=args.timeout,
                 )
+        published_latest = read_json(args.output / "version.json", {}).get("latest")
+        if not args.semester and published_latest and snapshot.semester < published_latest:
+            raise PublicationRejected("upstream semester is older than the published catalog")
         result = publish_snapshot(
             snapshot,
             args.output,
@@ -125,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
             minimum_course_count=args.minimum_course_count,
             max_drop_ratio=args.max_drop_ratio,
         )
+        if result.ignored_reason == "out_of_order_candidate":
+            raise PublicationRejected("older candidate cannot refresh the successful sync time")
         backfilled = []
         if not args.no_backfill_missing and snapshot.source_name == "NSYSUCourseAPI":
             discovered_semesters = sorted(snapshot.source_root.get("history", {}))

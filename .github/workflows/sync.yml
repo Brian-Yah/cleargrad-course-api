@@ -9,6 +9,10 @@ on:
         description: Optional four-digit NSYSU semester code, for example 1151
         required: false
         type: string
+      mirror_only:
+        description: Use the validated OpenDev snapshot for this run
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,9 +26,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     outputs:
       due: ${{ steps.cadence.outputs.due }}
+      deferred: ${{ steps.sync.outputs.deferred }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -54,10 +59,12 @@ jobs:
         run: python -m pip install .
 
       - name: Restore, validate, and publish the latest snapshot
+        id: sync
         if: steps.cadence.outputs.due == 'true'
         shell: bash
         env:
           REQUESTED_SEMESTER: ${{ inputs.semester }}
+          MIRROR_ONLY: ${{ inputs.mirror_only }}
         run: |
           repository_name="${GITHUB_REPOSITORY#*/}"
           public_base="https://${GITHUB_REPOSITORY_OWNER}.github.io/${repository_name}"
@@ -65,12 +72,14 @@ jobs:
           if [[ -n "$REQUESTED_SEMESTER" ]]; then
             args+=(--semester "$REQUESTED_SEMESTER")
           fi
+          if [[ "$MIRROR_ONLY" == "true" ]]; then args+=(--mirror-only); fi
           set +e
           cleargrad-course-api "${args[@]}"
           sync_status=$?
           set -e
           if [[ "$sync_status" -ne 0 ]]; then
             echo "::warning title=Course sync deferred::Upstream sync failed; last-known-good course data remains active and cadence backoff will be published."
+            echo "deferred=true" >> "$GITHUB_OUTPUT"
           fi
           cleargrad-course-api audit --output site
 
@@ -95,3 +104,8 @@ jobs:
       - name: Deploy Pages
         id: deployment
         uses: actions/deploy-pages@v5
+      - name: Report deferred sync after publishing the retry schedule
+        if: needs.build.outputs.deferred == 'true'
+        run: |
+          echo "::error::No new sync succeeded. Pages retained the previous course data."
+          exit 1

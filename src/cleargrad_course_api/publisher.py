@@ -8,11 +8,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from .canonicalize import canonicalize_courses
 from .constants import (
     COMPATIBILITY_PROFILE,
     DEFAULT_MAX_DROP_RATIO,
+    DEFAULT_SOURCE_BASES,
     MAX_VERSION_HISTORY,
     SCHEMA_VERSION,
     minimum_course_count_for_semester,
@@ -48,6 +50,7 @@ class FetchedSnapshot:
     source_root: dict[str, Any]
     source_name: str = "NSYSUCourseAPI"
     source_url: str | None = None
+    verified_mirror: bool = False
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,40 @@ def _validate_version_document(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value.get("history"), dict):
         raise FetchError(f"{label} does not contain a history object")
     return value
+
+
+def _verify_mirror_catalog(
+    base: str, semester: str, version: str, courses: list[dict[str, Any]], timeout: float
+) -> None:
+    """Require the version's own completeness records before trusting a new term."""
+    directory = join_url(base, semester, version)
+    info = fetch_json(join_url(directory, "info.json"), timeout=timeout)
+    integrity = fetch_json(join_url(directory, "integrity.json"), timeout=timeout)
+    count = len(courses)
+    pages = math.ceil(count / 20)
+    if not (
+        isinstance(info, dict) and isinstance(integrity, dict)
+        and info.get("updated") == version
+        and integrity.get("academic_year") == semester
+        and info.get("page_size") == integrity.get("total_pages") == pages
+        and all(
+            record.get("complete") is True
+            and record.get("expected_total") == record.get("actual_total") == count
+            for record in (info, integrity)
+        )
+        and integrity.get("missing") == 0
+        and all(integrity.get(key) == [] for key in ("lost_pages", "schema_drift", "parse_failures"))
+    ):
+        raise FetchError(f"{semester}/{version}: incomplete or inconsistent mirror metadata")
+    for row in courses:
+        outline = urlsplit(str(row.get("url") or ""))
+        query = parse_qs(outline.query)
+        if (
+            outline.hostname != "selcrs.nsysu.edu.tw"
+            or query.get("SYEAR") != [semester[:3]]
+            or query.get("SEM") != [semester[3:]]
+        ):
+            raise FetchError(f"{semester}/{version}: course outline belongs to another term")
 
 
 def fetch_upstream_snapshot(
@@ -108,8 +145,16 @@ def fetch_upstream_snapshot(
                 join_url(source_base, target_semester, source_version, "all.json"),
                 timeout=timeout,
             )
-            if not isinstance(courses, list):
-                raise FetchError("all.json root is not an array")
+            if not isinstance(courses, list) or not all(isinstance(row, dict) for row in courses):
+                raise FetchError("all.json must be an array of course records")
+            verified_mirror = source_base.rstrip("/") in DEFAULT_SOURCE_BASES and (
+                target_semester == root["latest"]
+            )
+            if verified_mirror:
+                if (target_semester not in root["history"]
+                        or source_version not in semester_version["history"]):
+                    raise FetchError("mirror indexes omit the selected semester or version")
+                _verify_mirror_catalog(source_base, target_semester, source_version, courses, timeout)
             source_time = str(semester_version["history"].get(source_version) or "")
             return FetchedSnapshot(
                 semester=target_semester,
@@ -119,6 +164,7 @@ def fetch_upstream_snapshot(
                 source_base=source_base.rstrip("/"),
                 source_root=root,
                 source_name="NSYSUCourseAPI",
+                verified_mirror=verified_mirror,
                 source_url=join_url(
                     source_base,
                     target_semester,
@@ -213,15 +259,18 @@ def publish_snapshot(
     canonical_courses, canonicalization = canonicalize_courses(snapshot.courses)
     checksum = sha256_json(canonical_courses)
     raw_checksum = sha256_json(snapshot.courses)
+    provisional = False
 
     if previous_version is not None:
         previous_manifest_path = output / snapshot.semester / previous_version / "manifest.json"
         previous_manifest = read_json(previous_manifest_path, {})
         previous_source = str(previous_manifest.get("source") or "unknown")
         previous_source_base = str(previous_manifest.get("sourceBase") or snapshot.source_base)
+        provisional = previous_manifest.get("provisional") is True
         if (
             previous_manifest.get("sha256") == checksum
             and previous_manifest.get("rawSha256") == raw_checksum
+            and not (provisional and snapshot.source_name == "NSYSUOfficial")
         ):
             return PublishResult(
                 changed=False,
@@ -291,11 +340,26 @@ def publish_snapshot(
         if snapshot.source_name == "NSYSUCourseAPI"
         else previous_courses
     )
-    continuity_report = validate_continuity(
-        canonical_courses,
-        baseline_courses=continuity_baseline,
-        source_name=snapshot.source_name,
+    # A verified first term may be served while the direct collector catches up.
+    # A missing official baseline for an existing official term must still fail closed.
+    use_provisional = (
+        snapshot.source_name == "NSYSUCourseAPI"
+        and not continuity_baseline
+        and snapshot.verified_mirror
+        and (previous_version is None or (provisional and bool(previous_courses)))
     )
+    if use_provisional and previous_version is None:
+        continuity_report = ValidationReport(
+            ok=True, stats={"sourcePolicy": "verified_mirror_bootstrap", "baselineCourseCount": 0}
+        )
+    else:
+        continuity_report = validate_continuity(
+            canonical_courses,
+            baseline_courses=previous_courses if use_provisional else continuity_baseline,
+            source_name=snapshot.source_name,
+        )
+    if use_provisional:
+        continuity_report.warnings.append("Verified mirror pending a complete official snapshot")
     combined_errors = [
         *raw_report.errors,
         *canonical_report.errors,
@@ -350,6 +414,7 @@ def publish_snapshot(
         "sha256": checksum,
         "rawSha256": raw_checksum,
         "validationStatus": "passed",
+        "provisional": use_provisional,
         "warnings": publication_warnings,
         "canonicalization": canonicalization,
         "previousSnapshotId": previous_version,

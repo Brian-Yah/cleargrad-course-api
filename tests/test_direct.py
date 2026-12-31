@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+
 from bs4 import BeautifulSoup
 import hashlib
 from pathlib import Path
 import pytest
 
 from cleargrad_course_api.direct import (
+    DirectCrawlError,
+    _wait_for_pages,
     MAX_CONCURRENT_REQUESTS,
     MAX_REQUEST_ATTEMPTS,
     parse_course_row,
@@ -14,6 +18,22 @@ from cleargrad_course_api.direct import (
 
 
 ROOT = Path(__file__).parents[1]
+
+
+def test_page_progress_and_stall():
+    async def run():
+        messages = []
+        finished = asyncio.create_task(asyncio.sleep(0))
+        await _wait_for_pages([finished], 1, messages.append)
+        assert messages == ["received 2/2 pages"]
+        blocked = asyncio.create_task(asyncio.Event().wait())
+        try:
+            with pytest.raises(DirectCrawlError, match="stalled after 1/2 pages"):
+                await _wait_for_pages([blocked], 0.01, None)
+        finally:
+            blocked.cancel()
+            await asyncio.gather(blocked, return_exceptions=True)
+    asyncio.run(run())
 
 
 def test_official_collector_is_patient_but_keeps_low_concurrency() -> None:

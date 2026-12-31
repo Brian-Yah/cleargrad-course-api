@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from cleargrad_course_api.io import read_json, sha256_json
+from cleargrad_course_api.constants import DEFAULT_SOURCE_BASES
+from cleargrad_course_api.io import FetchError, read_json, sha256_json
 from cleargrad_course_api.publisher import (
     HYDRATION_CRITICAL_ATTEMPTS,
     FetchedSnapshot,
     PublicationRejected,
     audit_site,
+    fetch_upstream_snapshot,
     hydrate_site,
     publish_snapshot,
 )
@@ -156,6 +159,63 @@ def test_older_fallback_cannot_replace_newer_official_snapshot(tmp_path: Path) -
     assert result.source_name == "NSYSUOfficial"
     assert result.ignored_reason == "out_of_order_candidate"
     assert read_json(tmp_path / "lkg" / "1151" / "all.json") == rows
+
+
+@pytest.fixture
+def mirror(monkeypatch):
+    version = "20261231_074803"
+    rows = courses()
+    for row in rows:
+        row["url"] += "&SYEAR=115&SEM=2"
+    totals = {"expected_total": len(rows), "actual_total": len(rows), "complete": True}
+    documents = {
+        "version.json": {"latest": "1152", "history": {"1152": "115下"}},
+        "1152/version.json": {"latest": version, "history": {version: "2026-12-31T07:48:03Z"}},
+        f"1152/{version}/all.json": rows,
+        f"1152/{version}/info.json": {**totals, "updated": version, "page_size": 1},
+        f"1152/{version}/integrity.json": {
+            **totals, "academic_year": "1152", "total_pages": 1, "missing": 0,
+            "lost_pages": [], "schema_drift": [], "parse_failures": [],
+        },
+    }
+    monkeypatch.setattr(
+        "cleargrad_course_api.publisher.fetch_json",
+        lambda url, **kwargs: documents[url.removeprefix(DEFAULT_SOURCE_BASES[0] + "/")],
+    )
+    return documents
+
+
+def test_verified_first_term_then_official_promotion(mirror, tmp_path):
+    publish_snapshot(snapshot("20260820_090000", courses()), tmp_path, minimum_course_count=3)
+    candidate = fetch_upstream_snapshot(DEFAULT_SOURCE_BASES[:1])
+    first = publish_snapshot(candidate, tmp_path, minimum_course_count=3)
+    assert read_json(first.manifest_path)["provisional"] is True
+    assert not (tmp_path / "official-baseline" / "1152").exists()
+    assert read_json(tmp_path / "version.json")["history"] == {"1151": "115上", "1152": "115下"}
+    assert not publish_snapshot(candidate, tmp_path, minimum_course_count=3).changed
+    fewer = replace(candidate, source_version="20261231_075000", courses=candidate.courses[:-1])
+    with pytest.raises(PublicationRejected):
+        publish_snapshot(fewer, tmp_path, minimum_course_count=1)
+    official = replace(candidate, source_name="NSYSUOfficial", source_version="20261231_080000")
+    result = publish_snapshot(official, tmp_path, minimum_course_count=3)
+    assert read_json(result.manifest_path)["provisional"] is False
+    assert read_json(tmp_path / "official-baseline" / "1152" / "all.json") == candidate.courses
+
+
+@pytest.mark.parametrize("field,value", [
+    ("complete", False), ("expected_total", 4), ("total_pages", 2), ("academic_year", "1151"),
+    ("lost_pages", [2]), ("parse_failures", ["bad row"]), ("schema_drift", ["unknown field"]),
+])
+def test_incomplete_mirror_rejected(mirror, field, value):
+    mirror["1152/20261231_074803/integrity.json"][field] = value
+    with pytest.raises(FetchError, match="inconsistent mirror metadata"):
+        fetch_upstream_snapshot(DEFAULT_SOURCE_BASES[:1])
+
+
+def test_reject_mixed_semester_mirror(mirror):
+    mirror["1152/20261231_074803/all.json"][0]["url"] = "https://selcrs.nsysu.edu.tw/?SYEAR=115&SEM=1"
+    with pytest.raises(FetchError, match="another term"):
+        fetch_upstream_snapshot(DEFAULT_SOURCE_BASES[:1])
 
 
 def test_fallback_cannot_bootstrap_without_an_official_baseline(tmp_path: Path) -> None:

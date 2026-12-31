@@ -60,7 +60,7 @@ def test_sync_prefers_official_collector(monkeypatch, tmp_path: Path, capsys) ->
     payload = json.loads(captured.out)
     assert payload["source"] == "NSYSUOfficial"
     assert payload["backfilled"] == []
-    assert observed["max_duration"] == 720.0
+    assert observed["max_duration"] == 1800.0
     assert "official: fixture stage completed" in captured.err
     manifest = read_json(tmp_path / "site" / "1151" / payload["version"] / "manifest.json")
     assert manifest["source"] == "NSYSUOfficial"
@@ -133,3 +133,24 @@ def test_sync_falls_back_to_static_source(monkeypatch, tmp_path: Path, capsys) -
     assert payload["directCrawlFailure"] == "campus site is temporarily slow"
     assert "trying NSYSUCourseAPI fallback" in captured.err
     assert "historical backfill skipped for 1142" in captured.err
+
+
+def test_timeout_can_publish_verified_new_term(monkeypatch, tmp_path):
+    def stalled(**kwargs):
+        raise DirectCrawlError("official crawl stalled")
+
+    mirror = FetchedSnapshot(
+        semester="1152",
+        source_version="20261231_074803",
+        source_version_time="2026-12-31T07:48:03Z",
+        courses=courses(),
+        source_base=cli.DEFAULT_SOURCE_BASES[0],
+        source_root={"latest": "1152", "history": {"1152": "115下"}},
+        verified_mirror=True,
+    )
+    monkeypatch.setattr(cli, "crawl_official_courses", stalled)
+    monkeypatch.setattr(cli, "fetch_upstream_snapshot", lambda *args, **kwargs: mirror)
+    assert cli.main(["sync", "--output", str(tmp_path), "--minimum-course-count", "3"]) == 0
+    assert read_json(tmp_path / "version.json")["latest"] == "1152"
+    assert read_json(tmp_path / "lkg/1152/manifest.json")["provisional"] is True
+    assert read_json(tmp_path / "cadence.json")["lastSource"] == "NSYSUCourseAPI"

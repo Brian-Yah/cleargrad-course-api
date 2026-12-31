@@ -70,18 +70,22 @@ A fetched snapshot is rejected when any of the following is true:
   even when unrelated rows keep the total course count unchanged;
 - fallback `restrict`, `select`, `selected`, or `remaining` coverage collapses
   globally or within an opening department;
-- NSYSUCourseAPI attempts to establish a new semester without a previously
-  retained direct-official baseline;
+- a first mirror snapshot lacks matching completeness records or contains
+  course outlines from a different semester;
 - the same source version unexpectedly changes checksum.
 
 Rejected data never replaces `/version.json` or `/lkg/...`. The existing Pages
 deployment remains the last-known-good snapshot.
 
-NSYSUCourseAPI is treated as an untrusted emergency candidate rather than an
-authoritative copy. Every changed fallback snapshot is compared with the newest
-durable `/official-baseline/{semester}/` direct snapshot using stricter
-whole-catalog, department, and enrollment-field continuity gates. A complete
-direct-official snapshot may
+For a new current semester only, the configured OpenDev endpoints can supply a
+provisional snapshot. Both version indexes, the row and page counts in `info.json`
+and `integrity.json`, course outline terms, and the usual catalog validations
+must agree. Missing pages, parse failures and schema drift block publication.
+The manifest carries `provisional: true` until a complete direct crawl succeeds.
+Subsequent provisional updates must pass strict continuity checks against the
+previous provisional catalog. Once available, the retained direct snapshot at
+`/official-baseline/{semester}/` is the baseline for all fallback comparisons.
+A complete direct-official snapshot may
 legitimately add, modify, or remove courses; accepted removals remain visible in
 the versioned `diff.json`, `diff.txt`, and manifest warnings.
 
@@ -102,10 +106,14 @@ resets the cycle. If only NSYSUCourseAPI fallback data is available, the next
 official attempt occurs within one hour even in quiet mode. If every upstream
 fails, last-known-good course data stays active and the published cadence state
 backs off to one hour outside high mode; high mode retains its 15-minute retry.
-Manual workflow dispatch always bypasses the gate.
+Manual workflow dispatch always bypasses the gate. Use `mirror_only` to request
+a validated mirror sync for one run. The next scheduled crawl uses the official
+source again. A deferred sync reports failure after deploying the retry schedule.
 
 The official collector uses at most two concurrent requests, up to five
-connection attempts, and a twelve-minute total budget. If it fails, the job
+connection attempts, and a 30-minute total budget. It reports progress every
+ten pages and abandons a stalled batch after 180 seconds without a completed
+page at the default request timeout. If it fails, the job
 tries the NSYSUCourseAPI Pages endpoint and then its raw `gh-pages`
 representation. Older fallback data is never allowed to replace a newer
 last-known-good snapshot.

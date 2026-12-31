@@ -1,0 +1,14 @@
+{
+  "checked_at": "2026-12-31T21:01:19+00:00",
+  "problems": [],
+  "workflow": "active",
+  "semester": "1152",
+  "source": "NSYSUOfficial",
+  "mode": "warm",
+  "last_success": "2026-12-31T20:32:48+00:00",
+  "deadline": "2027-01-01T04:32:48+00:00",
+  "course_count": 2748,
+  "snapshot": "20261231_150202",
+  "validation": "passed",
+  "status": "ok"
+}

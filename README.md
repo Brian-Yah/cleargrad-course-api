@@ -13,6 +13,19 @@ publishes only snapshots that pass all safety gates.
 [NSYSUCourseAPI](https://github.com/NSYSU-OpenDev/NSYSUCourseAPI) remains a
 fallback source, not the primary data feed.
 
+## Sync health
+
+`API sync health` checks the live Pages snapshot and sync workflow every two hours.
+It allows six hours beyond the expected crawl interval, measured from the last
+successful sync. Deferring a failed crawl does not reset this clock. A disabled
+workflow, stale sync, unreadable API or invalid snapshot opens one GitHub issue
+assigned to the repository owner. Recovery closes the bot's issue.
+
+The first check and subsequent checks at least 30 days apart commit a snapshot
+to `maintenance/sync-health.json` on the default branch. For a read-only check
+with authenticated GitHub CLI, run `python src/cleargrad_course_api/sync_health.py`.
+If GitHub suspends all schedules, re-enable both sync and health in Actions.
+
 ## Static API
 
 The Pages site exposes:

@@ -1,0 +1,42 @@
+name: API sync health
+on:
+  schedule:
+    - cron: "37 */2 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+  issues: write
+
+concurrency:
+  group: api-sync-health
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !github.event.repository.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check published data and manage one incident issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python src/cleargrad_course_api/sync_health.py --publish
+      - name: Commit the health report when due
+        if: always() && hashFiles('maintenance/sync-health.json') != ''
+        env:
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git add -- maintenance/sync-health.json
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: record API sync health" -- maintenance/sync-health.json
+          git push origin "HEAD:refs/heads/$BRANCH"

@@ -1,0 +1,21 @@
+{
+  "latest": 115,
+  "schemaVersion": 1,
+  "years": {
+    "115": {
+      "gradeDeadlines": {
+        "1151": "2027-01-04",
+        "1152": "2027-06-21"
+      },
+      "history": [
+        {
+          "publishedAt": "2027-01-01T07:08:13+00:00",
+          "sha256": "d39069d080733ca3d07d4425c838caf42cb62bee22e2ee55e26645f169b1363a",
+          "version": 1
+        }
+      ],
+      "sourceUrl": "https://oaa.nsysu.edu.tw/p/406-1003-388410,r1896.php?Lang=zh-tw",
+      "version": 1
+    }
+  }
+}

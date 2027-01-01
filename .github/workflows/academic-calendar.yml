@@ -1,0 +1,46 @@
+name: Check NSYSU academic calendar
+
+on:
+  schedule:
+    # 04:17 Asia/Taipei. Do not change course crawling or the Pages lock.
+    - cron: "17 20 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: academic-calendar
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !github.event.repository.fork
+    concurrency:
+      group: api-maintenance-writer
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      PYTHONPATH: src
+      BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRANCH }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install 'beautifulsoup4>=4.12,<5'
+      - name: Inspect OAA and verify the complete archive
+        run: python -m cleargrad_course_api.academic_calendar refresh
+      - name: Record semantic changes for the next regular Pages build
+        run: |
+          git add -- data/academic-calendar
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "data: update NSYSU academic calendar" -- data/academic-calendar
+          git push origin "HEAD:refs/heads/$BRANCH"

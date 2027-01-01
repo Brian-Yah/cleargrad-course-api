@@ -19,3 +19,4 @@ jobs:
           cache: pip
       - run: python -m pip install -e ".[dev]"
       - run: pytest
+      - run: python -m cleargrad_course_api.academic_calendar audit

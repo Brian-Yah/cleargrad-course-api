@@ -51,6 +51,8 @@ The Pages site exposes:
 /lkg/{semester}/manifest.json
 /health.json
 /cadence.json
+/academic-calendar/version.json
+/academic-calendar/{academicYear}/{version}/calendar.json
 /schemas/*.json
 ```
 
@@ -61,6 +63,45 @@ reprocessing. Exact copies collapse automatically; description-only variants
 keep the most informative description; every other conflict remains visible
 and is reported instead of guessed. Provenance, both checksums, schema versions,
 and validation results live in adjacent files.
+
+## NSYSU academic calendar
+
+The [OAA calendar index](https://oaa.nsysu.edu.tw/p/403-1003-1896-1.php?Lang=zh-tw)
+is checked daily at 04:17 Asia/Taipei (20:17 UTC) by `academic-calendar.yml`.
+The job can also be run manually on the default branch. It checks Chinese
+iCalendar attachments, not the course selection schedule or the latest
+semester in the course API. No new service or secret is required.
+
+Read `years["115"].gradeDeadlines["1151"]` in the calendar index for the
+inclusive teacher grade submission date (Taipei). `latest` is the greatest
+published academic year, not necessarily the current one. Each year has a
+monotonically increasing integer `version`, an official article `sourceUrl`
+and an append-only `history` (UTC timestamp, version and SHA-256 of canonical
+JSON). For example, revision 1 of year 115 is at
+`/academic-calendar/115/1/calendar.json`. Events use local ISO dates and
+exclusive ends. Temporary attachment URLs, file metadata, alarms and event
+UIDs are not published and do not cause revisions.
+
+Only validated changes are committed under `data/academic-calendar/`.
+The next **regular** Pages build stages the verified archive alongside the
+courses, even on a deferred crawl. This avoids additional course requests;
+allow for the normal cadence and scheduler delays. This archive does not
+use the five-snapshot course retention limit. Missing years are preserved.
+
+After installing the project, run these from the repository root:
+
+```sh
+python -m cleargrad_course_api.academic_calendar audit
+python -m cleargrad_course_api.academic_calendar refresh
+python -m cleargrad_course_api.academic_calendar stage --output site
+```
+
+Only `refresh` contacts OAA. An incomplete feed, conflicting/missing deadlines,
+missing term boundaries, or a drop of over 20% in the number of events blocks
+the refresh. Inspect the source and rerun after recovery. For a legitimate
+format change, update the parser and fixtures before retrying; do not edit
+old revisions. A checksum mismatch blocks staging; restore verified files
+from Git before publishing.
 
 ## Publication safety gates
 

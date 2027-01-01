@@ -39,6 +39,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # Resolve at checkout, not when a queued sync was first triggered.
+          ref: ${{ github.ref }}
 
       - name: Check adaptive crawl cadence
         id: cadence
@@ -88,6 +91,10 @@ jobs:
             echo "deferred=true" >> "$GITHUB_OUTPUT"
           fi
           cleargrad-course-api audit --output site
+
+      - name: Include verified calendar history in every Pages artifact
+        if: steps.cadence.outputs.due == 'true'
+        run: python -m cleargrad_course_api.academic_calendar stage --output site
 
       - name: Configure Pages
         if: steps.cadence.outputs.due == 'true'

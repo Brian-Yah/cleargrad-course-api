@@ -21,13 +21,17 @@ monitor calls the same sync workflow. It takes the same Pages lock and checks
 the live deadline again before crawling. Manual health checks only request
 this recovery when `catch_up` is selected. A disabled sync stays disabled.
 
-The monitor reports minutes past due. It allows 45 extra minutes in high mode,
-2 hours in warm mode and 6 hours in quiet mode beyond the expected interval.
-During selection, an hour without fresh data therefore triggers an alert at
-the next check. Retries cannot reset the freshness clock. For a mirror, the
-clock also accounts for the upstream release timestamp when available.
-A disabled workflow, stale data, unreadable API or invalid snapshot opens one
-GitHub issue assigned to the repository owner. Recovery closes the bot's issue.
+In warm and quiet modes, the monitor alerts only when more than 24 hours have
+elapsed since the last successful sync, including a validated mirror sync.
+Late runs still catch up as soon as they are due. Retries never reset the clock.
+During selection, the 15-minute target and 45-minute grace period remain in
+effect. This one-hour freshness check uses the older of the last success and
+the mirror release time when available.
+
+Disabled workflows, invalid timestamps, unreadable APIs and invalid snapshots
+still trigger an alert at the next check regardless of these time limits.
+The monitor opens one GitHub issue assigned to the repository owner and closes
+it when the checks pass.
 
 The first check and subsequent checks at least 30 days apart commit a snapshot
 to `maintenance/sync-health.json` on the default branch. For a read-only check
@@ -155,7 +159,8 @@ and Pages deployment. Full official crawls use three persistent modes:
 
 Each interval starts when a sync finishes. GitHub can delay either schedule,
 and a full crawl takes additional time. A gate starting at least 15 minutes
-late emits a warning. Both schedules depend on GitHub Actions. An independent
+late logs the delay, with a warning annotation only in high mode.
+Both schedules depend on GitHub Actions. An independent
 scheduler can dispatch `sync.yml` with `force=false` to reuse the due-time
 check. No external scheduler is required.
 

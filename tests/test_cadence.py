@@ -303,6 +303,14 @@ def test_lightweight_gate_writes_github_outputs(tmp_path: Path) -> None:
     )
     assert json.loads(late.stdout)["reason"] == "interval_elapsed"
     assert "Starting 17 minutes past due" in late.stderr
+    assert "::warning" not in late.stderr
+
+    state["mode"] = "high"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    high = subprocess.run(
+        result.args, check=True, capture_output=True, text=True, env=environment,
+    )
+    assert "::warning title=Course sync delayed::" in high.stderr
 
 
 def test_generated_cadence_state_satisfies_public_schema() -> None:

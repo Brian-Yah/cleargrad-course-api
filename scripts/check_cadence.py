@@ -53,10 +53,10 @@ def main(argv: list[str] | None = None) -> int:
             scheduled = scheduled.replace(tzinfo=UTC)
         late_minutes = int((now - scheduled).total_seconds() // 60)
         if late_minutes >= 15:
-            print(
-                f"::warning title=Course sync delayed::Starting {late_minutes} minutes past due.",
-                file=sys.stderr,
-            )
+            message = f"Starting {late_minutes} minutes past due."
+            if state.get("mode") == "high":
+                message = "::warning title=Course sync delayed::" + message
+            print(message, file=sys.stderr)
     if args.force:
         due, reason = True, "manual_dispatch"
     mode = str(state.get("mode") or "unknown") if state else "unknown"

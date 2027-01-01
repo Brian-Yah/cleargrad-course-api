@@ -15,7 +15,8 @@ TITLE = "[ClearGrad] API 同步異常"
 REPO = os.environ.get("GITHUB_REPOSITORY", "Brian-Yah/cleargrad-course-api")
 OWNER, NAME = REPO.split("/")
 BASE = f"https://{OWNER.lower()}.github.io/{NAME}"
-GRACE_MINUTES = {"high": 45, "warm": 120, "quiet": 360}
+NORMAL_ALERT_AFTER = timedelta(hours=24)
+HIGH_GRACE = timedelta(minutes=45)
 
 
 def github(path, *args):
@@ -59,7 +60,7 @@ def inspect_sync(now, report):
     if not isinstance(semester, str) or len(semester) != 4 or not semester.isdecimal():
         raise ValueError("Invalid semester")
     mode = cadence["mode"]
-    if mode not in GRACE_MINUTES:
+    if mode not in ("high", "warm", "quiet"):
         raise ValueError("Invalid cadence")
     policy = cadence["policy"]
     interval = policy[f"{mode}IntervalMinutes"]
@@ -75,7 +76,14 @@ def inspect_sync(now, report):
     fresh_at = success
     if cadence["lastSource"] != "NSYSUOfficial" and cadence.get("lastMirrorSourceAt"):
         fresh_at = min(success, timestamp(cadence["lastMirrorSourceAt"]))
-    deadline = fresh_at + timedelta(minutes=interval + GRACE_MINUTES[mode])
+    # The last successful crawl can still say "high" after the selection window ends.
+    high_until = cadence.get("highFrequencyUntil")
+    in_selection = mode == "high" and (not high_until or now < timestamp(high_until))
+    if in_selection:
+        deadline = fresh_at + timedelta(minutes=interval) + HIGH_GRACE
+    else:
+        # A successful mirror sync also counts. Backoff and catch-up never move this clock.
+        deadline = success + NORMAL_ALERT_AFTER
     report.update(
         semester=semester,
         source=cadence["lastSource"],
@@ -86,9 +94,13 @@ def inspect_sync(now, report):
         overdue_minutes=max(0, int((now - due).total_seconds() // 60)),
         deadline=deadline.isoformat(),
     )
-    if success > now + timedelta(minutes=5) or now > deadline:
+    if success > now + timedelta(minutes=5):
+        report["problems"].append(f"課程同步時間異常，上次成功時間為 {success.isoformat()}。")
+    elif now > deadline:
         report["problems"].append(
-            f"課程同步時間異常或逾期（{mode}），最近確認的資料時間為 {fresh_at.isoformat()}。"
+            f"選課期間課程資料逾期，最近確認的資料時間為 {fresh_at.isoformat()}。"
+            if in_selection
+            else f"課程已超過 24 小時未同步成功，上次成功時間為 {success.isoformat()}。"
         )
 
     manifest = published(f"lkg/{semester}/manifest.json")

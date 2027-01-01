@@ -72,8 +72,11 @@ def test_unavailable_endpoint(monkeypatch):
     ("age", "source", "state", "status"),
     [
         (12, "NSYSUOfficial", "active", "ok"),
-        (19, "NSYSUOfficial", "active", "alert"),
-        (8, "NSYSUCourseAPI", "active", "alert"),
+        (19, "NSYSUOfficial", "active", "ok"),
+        (25, "NSYSUOfficial", "active", "alert"),
+        (8, "NSYSUCourseAPI", "active", "ok"),
+        (25, "NSYSUCourseAPI", "active", "alert"),
+        (-1, "NSYSUOfficial", "active", "alert"),
         (1, "NSYSUOfficial", "disabled_inactivity", "alert"),
     ],
 )
@@ -104,9 +107,9 @@ def test_sync_deadline_ignores_retry_time(monkeypatch, age, source, state, statu
 
 
 @pytest.mark.parametrize(
-    "mode,interval,grace", [("high", 15, 45), ("warm", 120, 120), ("quiet", 720, 360)]
+    "mode,interval,alert_hours", [("high", 15, 1), ("warm", 120, 24), ("quiet", 720, 24)]
 )
-def test_catch_up_precedes_freshness_alert(monkeypatch, mode, interval, grace):
+def test_catch_up_precedes_freshness_alert(monkeypatch, mode, interval, alert_hours):
     workflow = {"state": "active"}
     monkeypatch.setattr(health, "github", lambda path: workflow)
     due = NOW + timedelta(minutes=interval)
@@ -130,16 +133,26 @@ def test_catch_up_precedes_freshness_alert(monkeypatch, mode, interval, grace):
     assert not health.check(due - timedelta(seconds=1))["catch_up"]
     ready = health.check(due)
     assert ready["status"] == "ok" and ready["catch_up"]
-    late = health.check(due + timedelta(minutes=grace + 1))
+    deadline = NOW + timedelta(hours=alert_hours)
+    assert ready["deadline"] == deadline.isoformat()
+    assert health.check(deadline)["status"] == "ok"
+    late = health.check(deadline + timedelta(seconds=1))
     assert late["status"] == "alert" and late["catch_up"]
-    assert late["overdue_minutes"] == grace + 1
+    assert late["overdue_minutes"] == alert_hours * 60 - interval
 
     workflow["state"] = "disabled_manually"
     assert not health.check(due)["catch_up"]
     workflow["state"] = "active"
-    cadence.update(lastSource="NSYSUCourseAPI", lastMirrorSourceAt=(NOW - timedelta(days=1)).isoformat())
+    cadence.update(lastSource="NSYSUCourseAPI", lastMirrorSourceAt=(NOW - timedelta(days=2)).isoformat())
     stale_mirror = health.check(NOW)
-    assert stale_mirror["status"] == "alert"
+    if mode == "high":
+        assert stale_mirror["status"] == "alert"
+        cadence["highFrequencyUntil"] = NOW.isoformat()
+        assert health.check(NOW)["status"] == "ok"
+    else:
+        assert stale_mirror["status"] == "ok"
+    assert health.check(NOW + timedelta(hours=24))["status"] == "ok"
+    assert health.check(NOW + timedelta(hours=24, seconds=1))["status"] == "alert"
     assert not stale_mirror["catch_up"]
     assert stale_mirror["fresh_at"] == cadence["lastMirrorSourceAt"]
     pages["1152/version.json"]["latest"] = "v2"

@@ -15,6 +15,7 @@ TITLE = "[ClearGrad] API 同步異常"
 REPO = os.environ.get("GITHUB_REPOSITORY", "Brian-Yah/cleargrad-course-api")
 OWNER, NAME = REPO.split("/")
 BASE = f"https://{OWNER.lower()}.github.io/{NAME}"
+GRACE_MINUTES = {"high": 45, "warm": 120, "quiet": 360}
 
 
 def github(path, *args):
@@ -58,7 +59,7 @@ def inspect_sync(now, report):
     if not isinstance(semester, str) or len(semester) != 4 or not semester.isdecimal():
         raise ValueError("Invalid semester")
     mode = cadence["mode"]
-    if mode not in ("high", "warm", "quiet"):
+    if mode not in GRACE_MINUTES:
         raise ValueError("Invalid cadence")
     policy = cadence["policy"]
     interval = policy[f"{mode}IntervalMinutes"]
@@ -69,17 +70,25 @@ def inspect_sync(now, report):
 
     # A failed crawl can move nextFullSyncAt forward without refreshing any data.
     success = timestamp(cadence["lastSuccessfulSyncAt"])
-    deadline = success + timedelta(minutes=interval, hours=6)
+    due = timestamp(cadence["nextFullSyncAt"])
+    # Refetching the same mirror release is not evidence of fresh enrollment counts.
+    fresh_at = success
+    if cadence["lastSource"] != "NSYSUOfficial" and cadence.get("lastMirrorSourceAt"):
+        fresh_at = min(success, timestamp(cadence["lastMirrorSourceAt"]))
+    deadline = fresh_at + timedelta(minutes=interval + GRACE_MINUTES[mode])
     report.update(
         semester=semester,
         source=cadence["lastSource"],
         mode=mode,
         last_success=success.isoformat(),
+        fresh_at=fresh_at.isoformat(),
+        next_sync=due.isoformat(),
+        overdue_minutes=max(0, int((now - due).total_seconds() // 60)),
         deadline=deadline.isoformat(),
     )
     if success > now + timedelta(minutes=5) or now > deadline:
         report["problems"].append(
-            f"課程同步時間異常或逾期，上次成功時間為 {success.isoformat()}。"
+            f"課程同步時間異常或逾期（{mode}），最近確認的資料時間為 {fresh_at.isoformat()}。"
         )
 
     manifest = published(f"lkg/{semester}/manifest.json")
@@ -96,6 +105,9 @@ def inspect_sync(now, report):
         or manifest["validationStatus"] != "passed"
     ):
         report["problems"].append("課程快照、課程數或驗證結果異常。")
+        return
+    # Do not bypass a disabled workflow, a retry backoff, or a future success time.
+    report["catch_up"] = workflow["state"] == "active" and success <= due <= now
 
 
 def check(now):
@@ -167,6 +179,9 @@ def main():
     payload = json.dumps(report, indent=2, ensure_ascii=False)
     print(payload)
     if args.publish:
+        if "GITHUB_OUTPUT" in os.environ:
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                print("catch_up=" + ("true" if report.get("catch_up") else "false"), file=output)
         if report_due(now, REPORT):
             REPORT.parent.mkdir(exist_ok=True)
             REPORT.write_text(payload + "\n", encoding="utf-8")

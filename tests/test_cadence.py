@@ -70,7 +70,7 @@ def test_first_selection_activity_starts_three_weeks_of_high_frequency() -> None
     assert high["nextFullSyncAt"] == "2026-08-09T00:15:00Z"
 
 
-def test_high_frequency_does_not_restart_after_the_three_week_window() -> None:
+def test_static_positive_counts_do_not_restart_after_the_three_week_window() -> None:
     high = update_cadence_state(
         None,
         semester="1152",
@@ -82,7 +82,7 @@ def test_high_frequency_does_not_restart_after_the_three_week_window() -> None:
     quiet = update_cadence_state(
         high,
         semester="1152",
-        courses=[course(select=20, selected=10)],
+        courses=[course(select=1)],
         source_name="NSYSUOfficial",
         now=after_window,
     )
@@ -90,6 +90,78 @@ def test_high_frequency_does_not_restart_after_the_three_week_window() -> None:
     assert quiet["mode"] == "quiet"
     assert quiet["highFrequencyStartedAt"] == "2026-06-25T00:00:00Z"
     assert quiet["nextFullSyncAt"] == "2026-07-16T12:01:00Z"
+
+
+def test_add_drop_restarts_fixed_windows_even_when_counts_never_reset() -> None:
+    def sync(previous, day, rows):
+        return update_cadence_state(
+            previous, semester="1152", courses=rows, source_name="NSYSUOfficial",
+            now=NOW + timedelta(days=day),
+        )
+
+    initial = sync(None, 0, [course(select=10)])
+    active = sync(initial, 20, [course(select=9, selected=1)])
+    assert active["highFrequencyUntil"] == initial["highFrequencyUntil"]
+    quiet = sync(active, 21, [course(select=9, selected=1)])
+    assert quiet["mode"] == "quiet"
+    second = sync(quiet, 28, [course(select=10, selected=1)])
+    assert second["mode"] == "high"
+    assert second["highFrequencyStartedAt"] == second["lastEnrollmentChangeAt"] == "2026-07-23T00:00:00Z"
+    assert second["highFrequencyUntil"] == "2026-08-13T00:00:00Z"
+    assert second["nextFullSyncAt"] == "2026-07-23T00:15:00Z"
+    third = sync(second, 49, [course(select=10, selected=2)])
+    assert third["highFrequencyStartedAt"] == "2026-08-13T00:00:00Z"
+    assert third["mode"] == "high"
+
+
+def test_non_selection_changes_and_old_cadence_do_not_trigger_high() -> None:
+    a = course(selected=5)
+    b = dict(course(selected=6), id="TEST200")
+    state = update_cadence_state(
+        None, semester="1152", courses=[a, b], source_name="NSYSUOfficial", now=NOW,
+    )
+    changed = [b, dict(a, remaining=40, restrict=45), a, dict(course(), id="TEST300")]
+    for prior in (state, {k: v for k, v in state.items() if k != "selectionFingerprint"}):
+        quiet = update_cadence_state(
+            prior, semester="1152", courses=changed, source_name="NSYSUOfficial",
+            now=NOW + timedelta(days=22),
+        )
+        assert quiet["mode"] == "quiet"
+        assert quiet["lastEnrollmentChangeAt"] == state["lastEnrollmentChangeAt"]
+        assert quiet["selectionFingerprint"] == state["selectionFingerprint"]
+    # Moving one student between courses still counts even if the total is unchanged.
+    moved = update_cadence_state(
+        quiet, semester="1152", courses=[dict(a, selected=6), dict(b, selected=5)],
+        source_name="NSYSUOfficial", now=NOW + timedelta(days=23),
+    )
+    assert moved["mode"] == "high"
+
+
+def test_zero_counts_then_renewed_activity_rearms_after_expiry() -> None:
+    state = update_cadence_state(
+        None, semester="1152", courses=[course(select=1)], source_name="NSYSUOfficial", now=NOW,
+    )
+    failed = defer_cadence_after_failure(state, now=NOW + timedelta(days=21))
+    assert failed["nextFullSyncAt"] == "2026-07-16T01:00:00Z"
+    assert failed["lastSuccessfulSyncAt"] == state["lastSuccessfulSyncAt"]
+    quiet = update_cadence_state(
+        failed, semester="1152", courses=[course()], source_name="NSYSUOfficial",
+        now=NOW + timedelta(days=22),
+    )
+    assert quiet["mode"] == "quiet"
+    quiet.pop("selectionFingerprint")  # Old states still report the transition from zero.
+    resumed = update_cadence_state(
+        quiet, semester="1152", courses=[course(select=1)], source_name="NSYSUCourseAPI",
+        now=NOW + timedelta(days=23),
+    )
+    assert resumed["mode"] == "high"
+    assert resumed["nextFullSyncAt"] == "2026-07-18T00:15:00Z"
+    new_term = update_cadence_state(
+        resumed, semester="1161", courses=[course()], source_name="NSYSUOfficial",
+        now=NOW + timedelta(days=24),
+    )
+    assert new_term["mode"] == "warm"
+    assert new_term["highFrequencyUntil"] is None
 
 
 def test_quiet_mode_runs_twice_daily_and_new_semester_restarts_warm_cycle() -> None:
@@ -223,6 +295,14 @@ def test_lightweight_gate_writes_github_outputs(tmp_path: Path) -> None:
 
     assert json.loads(forced.stdout)["reason"] == "manual_dispatch"
     assert "due=true" in forced_output_path.read_text(encoding="utf-8")
+
+    state["nextFullSyncAt"] = (datetime.now(UTC) - timedelta(minutes=17)).isoformat()
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    late = subprocess.run(
+        result.args, check=True, capture_output=True, text=True, env=environment,
+    )
+    assert json.loads(late.stdout)["reason"] == "interval_elapsed"
+    assert "Starting 17 minutes past due" in late.stderr
 
 
 def test_generated_cadence_state_satisfies_public_schema() -> None:

@@ -74,6 +74,23 @@ def enrollment_fingerprint(courses: Iterable[dict[str, Any]]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def selection_fingerprint(courses: Iterable[dict[str, Any]]) -> str:
+    """Track actual selection counts separately from catalog/capacity changes."""
+    sections = set()
+    for course in courses:
+        clicks = _number(course.get("select"))
+        selected = _number(course.get("selected"))
+        if clicks > 0 or selected > 0:
+            sections.add((
+                str(course.get("id") or ""),
+                str(course.get("class") or ""),
+                clicks,
+                selected,
+            ))
+    payload = json.dumps(sorted(sections), ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def cadence_due(
     state: dict[str, Any] | None,
     *,
@@ -111,8 +128,11 @@ def defer_cadence_after_failure(
     if not previous.get("currentSemester"):
         return None
     deferred = dict(previous)
-    interval = HIGH_INTERVAL if previous.get("mode") == "high" else FALLBACK_RETRY_INTERVAL
-    deferred["nextFullSyncAt"] = _iso(_utc(now) + interval)
+    current = _utc(now)
+    until = _parse_iso(previous.get("highFrequencyUntil"))
+    in_window = previous.get("mode") == "high" and until is not None and current < until
+    interval = HIGH_INTERVAL if in_window else FALLBACK_RETRY_INTERVAL
+    deferred["nextFullSyncAt"] = _iso(current + interval)
     return deferred
 
 
@@ -122,6 +142,7 @@ def update_cadence_state(
     semester: str,
     courses: list[dict[str, Any]],
     source_name: str,
+    source_version_time: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     current = _utc(now)
@@ -131,18 +152,22 @@ def update_cadence_state(
     detected_at = detected_at or current
 
     active = enrollment_activity_present(courses)
-    fingerprint = enrollment_fingerprint(courses)
-    previous_fingerprint = prior.get("enrollmentFingerprint") if same_semester else None
-    dynamic_changed = previous_fingerprint is not None and previous_fingerprint != fingerprint
+    selections = selection_fingerprint(courses)
+    previous_selections = prior.get("selectionFingerprint") if same_semester else None
+    # Old cadence files only tracked a broad fingerprint including available seats.
+    # Seed the new comparison without treating an upgrade as selection activity.
+    resumed = same_semester and prior.get("enrollmentActivityPresent") is False
+    changed = previous_selections is not None and selections != previous_selections
     last_dynamic_change = (
         _parse_iso(prior.get("lastEnrollmentChangeAt")) if same_semester else None
     )
-    if active and (dynamic_changed or last_dynamic_change is None):
+    if active and (changed or resumed or last_dynamic_change is None):
         last_dynamic_change = current
 
     high_started = _parse_iso(prior.get("highFrequencyStartedAt")) if same_semester else None
     high_until = _parse_iso(prior.get("highFrequencyUntil")) if same_semester else None
-    if active and high_started is None:
+    expired = high_until is None or current >= high_until
+    if active and expired and (high_started is None or resumed or changed):
         high_started = current
         high_until = current + HIGH_DURATION
 
@@ -159,6 +184,7 @@ def update_cadence_state(
     if source_name != "NSYSUOfficial":
         interval = min(interval, FALLBACK_RETRY_INTERVAL)
 
+    mirror_time = _parse_iso(source_version_time) if source_name != "NSYSUOfficial" else None
     return {
         "schemaVersion": CADENCE_SCHEMA_VERSION,
         "currentSemester": semester,
@@ -170,9 +196,11 @@ def update_cadence_state(
             _iso(last_dynamic_change) if last_dynamic_change else None
         ),
         "enrollmentActivityPresent": active,
-        "enrollmentFingerprint": fingerprint,
+        "enrollmentFingerprint": enrollment_fingerprint(courses),
+        "selectionFingerprint": selections,
         "lastSuccessfulSyncAt": _iso(current),
         "lastSource": source_name,
+        "lastMirrorSourceAt": _iso(mirror_time) if mirror_time else None,
         "nextFullSyncAt": _iso(current + interval),
         "policy": {
             "quietIntervalMinutes": int(QUIET_INTERVAL.total_seconds() // 60),

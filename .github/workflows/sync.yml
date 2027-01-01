@@ -1,10 +1,16 @@
 name: Sync and deploy course API
 
 on:
+  # Health checks reuse the same Pages lock and recheck cadence after queuing.
+  workflow_call:
   schedule:
     - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
     inputs:
+      force:
+        description: Bypass the due-time check for a manual sync
+        type: boolean
+        default: true
       semester:
         description: Optional four-digit NSYSU semester code, for example 1151
         required: false
@@ -39,7 +45,7 @@ jobs:
         shell: bash
         env:
           PUBLIC_BASE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
-          FORCE_SYNC: ${{ github.event_name == 'workflow_dispatch' }}
+          FORCE_SYNC: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
         run: |
           args=(--url "$PUBLIC_BASE/cadence.json")
           if [[ "$FORCE_SYNC" == "true" ]]; then

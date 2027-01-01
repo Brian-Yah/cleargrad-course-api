@@ -15,11 +15,19 @@ fallback source, not the primary data feed.
 
 ## Sync health
 
-`API sync health` checks the live Pages snapshot and sync workflow every two hours.
-It allows six hours beyond the expected crawl interval, measured from the last
-successful sync. Deferring a failed crawl does not reset this clock. A disabled
-workflow, stale sync, unreadable API or invalid snapshot opens one GitHub issue
-assigned to the repository owner. Recovery closes the bot's issue.
+`API sync health` is scheduled at minutes 14 and 44, between the primary
+sync checks. If a sync is due and the published snapshot is consistent, the
+monitor calls the same sync workflow. It takes the same Pages lock and checks
+the live deadline again before crawling. Manual health checks only request
+this recovery when `catch_up` is selected. A disabled sync stays disabled.
+
+The monitor reports minutes past due. It allows 45 extra minutes in high mode,
+2 hours in warm mode and 6 hours in quiet mode beyond the expected interval.
+During selection, an hour without fresh data therefore triggers an alert at
+the next check. Retries cannot reset the freshness clock. For a mirror, the
+clock also accounts for the upstream release timestamp when available.
+A disabled workflow, stale data, unreadable API or invalid snapshot opens one
+GitHub issue assigned to the repository owner. Recovery closes the bot's issue.
 
 The first check and subsequent checks at least 30 days apart commit a snapshot
 to `maintenance/sync-health.json` on the default branch. For a read-only check
@@ -91,22 +99,32 @@ the versioned `diff.json`, `diff.txt`, and manifest warnings.
 
 ## Update policy
 
-The lightweight workflow gate runs at minute 7, 22, 37, and 52 of each hour.
-It reads only the published `cadence.json`; when a full crawl is not due, the
+The lightweight workflow gate is scheduled at minutes 7, 22, 37 and 52 each hour.
+It reads only the published `cadence.json`. When a full crawl is not due, the
 job skips dependency installation, all university requests, snapshot building,
 and Pages deployment. Full official crawls use three persistent modes:
 
 - `quiet`: every 12 hours outside active preparation and selection periods;
 - `warm`: every 2 hours for 35 days after a newly discovered semester appears;
-- `high`: every 15 minutes for 21 days after `select` or `selected` first
-  becomes non-zero in that semester.
+- `high`: a 15-minute interval for 21 days after the first positive `select`
+  or `selected` count. Once a window ends, a new change to nonzero course
+  counts or renewed activity after zero starts another 21-day window. Changes
+  inside a window do not extend it. The selection comparison ignores capacity,
+  free seats, row order, duplicate sections and courses with no selections.
+
+Each interval starts when a sync finishes. GitHub can delay either schedule,
+and a full crawl takes additional time. A gate starting at least 15 minutes
+late emits a warning. Both schedules depend on GitHub Actions. An independent
+scheduler can dispatch `sync.yml` with `force=false` to reuse the due-time
+check. No external scheduler is required.
 
 The state survives Actions runs in `/cadence.json`. A newly discovered semester
-resets the cycle. If only NSYSUCourseAPI fallback data is available, the next
-official attempt occurs within one hour even in quiet mode. If every upstream
+resets the cycle. Repairing an older term preserves the current term's clock.
+If only NSYSUCourseAPI fallback data is available, the next official attempt
+is due within one hour even in quiet mode. If every upstream
 fails, last-known-good course data stays active and the published cadence state
 backs off to one hour outside high mode; high mode retains its 15-minute retry.
-Manual workflow dispatch always bypasses the gate. Use `mirror_only` to request
+Manual sync dispatch bypasses the gate by default. Use `mirror_only` to request
 a validated mirror sync for one run. The next scheduled crawl uses the official
 source again. A deferred sync reports failure after deploying the retry schedule.
 

@@ -4,6 +4,8 @@ import argparse
 import json
 import os
 import sys
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -16,6 +18,9 @@ from cleargrad_course_api.cadence import cadence_due
 
 
 def fetch_state(url: str, timeout: float = 15.0) -> dict[str, Any] | None:
+    # Another run may have published a new due time while we waited for the Pages lock.
+    if url.startswith("https://"):
+        url += ("&" if "?" in url else "?") + f"check={time.time_ns()}"
     request = Request(url, headers={"User-Agent": "ClearGrad-Course-API-Cadence/1.0"})
     try:
         with urlopen(request, timeout=timeout) as response:
@@ -40,7 +45,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     state = fetch_state(args.url)
-    due, reason = cadence_due(state)
+    now = datetime.now(UTC)
+    due, reason = cadence_due(state, now=now)
+    if reason == "interval_elapsed" and not args.force:
+        scheduled = datetime.fromisoformat(state["nextFullSyncAt"])
+        if scheduled.tzinfo is None:
+            scheduled = scheduled.replace(tzinfo=UTC)
+        late_minutes = int((now - scheduled).total_seconds() // 60)
+        if late_minutes >= 15:
+            print(
+                f"::warning title=Course sync delayed::Starting {late_minutes} minutes past due.",
+                file=sys.stderr,
+            )
     if args.force:
         due, reason = True, "manual_dispatch"
     mode = str(state.get("mode") or "unknown") if state else "unknown"

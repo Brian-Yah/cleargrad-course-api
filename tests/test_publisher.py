@@ -136,7 +136,8 @@ def test_new_timestamp_with_identical_content_does_not_create_a_version(tmp_path
     assert not (tmp_path / "1151" / "20260820_084534").exists()
 
 
-def test_older_fallback_cannot_replace_newer_official_snapshot(tmp_path: Path) -> None:
+@pytest.mark.parametrize("identical", [True, False])
+def test_older_fallback_cannot_replace_newer_official_snapshot(tmp_path: Path, identical) -> None:
     rows = courses()
     official = snapshot("20260820_090000", rows)
     official = FetchedSnapshot(
@@ -147,7 +148,8 @@ def test_older_fallback_cannot_replace_newer_official_snapshot(tmp_path: Path) -
     assert official_manifest["source"] == "NSYSUOfficial"
     assert official_manifest["sourceUrl"] == "https://example.test"
     older_rows = courses()
-    older_rows[0]["select"] += 1
+    if not identical:
+        older_rows[0]["select"] += 1
     result = publish_snapshot(
         fallback_snapshot("20260820_083034", older_rows),
         tmp_path,

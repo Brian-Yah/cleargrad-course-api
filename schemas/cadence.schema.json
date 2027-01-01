@@ -28,8 +28,10 @@
     "lastEnrollmentChangeAt": {"type": ["string", "null"], "format": "date-time"},
     "enrollmentActivityPresent": {"type": "boolean"},
     "enrollmentFingerprint": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "selectionFingerprint": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
     "lastSuccessfulSyncAt": {"type": "string", "format": "date-time"},
     "lastSource": {"enum": ["NSYSUOfficial", "NSYSUCourseAPI"]},
+    "lastMirrorSourceAt": {"type": ["string", "null"], "format": "date-time"},
     "nextFullSyncAt": {"type": "string", "format": "date-time"},
     "policy": {
       "type": "object",

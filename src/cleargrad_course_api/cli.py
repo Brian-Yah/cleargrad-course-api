@@ -82,6 +82,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.hydrate_from and not read_json(args.output / "version.json"):
         print("published index unavailable; refusing to replace existing semesters", file=sys.stderr)
         return 1
+    published_latest = read_json(args.output / "version.json", {}).get("latest")
+    historical = bool(args.semester and published_latest and args.semester < published_latest)
+    cadence = read_json(args.output / "cadence.json", {})
     source_bases = tuple(args.source_bases or DEFAULT_SOURCE_BASES)
     try:
         direct_failure: str | None = None
@@ -127,7 +130,6 @@ def main(argv: list[str] | None = None) -> int:
                     semester=args.semester,
                     timeout=args.timeout,
                 )
-        published_latest = read_json(args.output / "version.json", {}).get("latest")
         if not args.semester and published_latest and snapshot.semester < published_latest:
             raise PublicationRejected("upstream semester is older than the published catalog")
         result = publish_snapshot(
@@ -143,18 +145,18 @@ def main(argv: list[str] | None = None) -> int:
         if not args.no_backfill_missing and snapshot.source_name == "NSYSUCourseAPI":
             discovered_semesters = sorted(snapshot.source_root.get("history", {}))
             for discovered_semester in discovered_semesters:
-                if discovered_semester == snapshot.semester:
+                if discovered_semester >= snapshot.semester:
                     continue
                 if (args.output / discovered_semester / "version.json").is_file():
                     continue
                 try:
-                    historical = fetch_upstream_snapshot(
+                    historical_snapshot = fetch_upstream_snapshot(
                         source_bases,
                         semester=discovered_semester,
                         timeout=args.timeout,
                     )
                     historical_result = publish_snapshot(
-                        historical,
+                        historical_snapshot,
                         args.output,
                         report_dir=args.reports,
                         minimum_course_count=args.minimum_course_count,
@@ -173,30 +175,25 @@ def main(argv: list[str] | None = None) -> int:
                         "courseCount": historical_result.course_count,
                     }
                 )
-        cadence = update_cadence_state(
-            read_json(args.output / "cadence.json", {}),
-            semester=snapshot.semester,
-            courses=snapshot.courses,
-            source_name=snapshot.source_name,
-        )
-        write_json(args.output / "cadence.json", cadence, pretty=True)
+        # An explicit historical repair must not move the active term's clocks.
+        if not historical:
+            cadence = update_cadence_state(
+                cadence,
+                semester=snapshot.semester,
+                courses=snapshot.courses,
+                source_name=snapshot.source_name,
+                source_version_time=snapshot.source_version_time,
+            )
+            write_json(args.output / "cadence.json", cadence, pretty=True)
         copy_schemas(args.schema_dir, args.output)
-    except PublicationRejected as error:
-        deferred = defer_cadence_after_failure(
-            read_json(args.output / "cadence.json", {})
-        )
-        if deferred is not None:
-            write_json(args.output / "cadence.json", deferred, pretty=True)
-            copy_schemas(args.schema_dir, args.output)
-        print(f"publication rejected; last-known-good remains active: {error}", file=sys.stderr)
-        return 2
     except Exception as error:
-        deferred = defer_cadence_after_failure(
-            read_json(args.output / "cadence.json", {})
-        )
+        deferred = None if historical else defer_cadence_after_failure(cadence)
         if deferred is not None:
             write_json(args.output / "cadence.json", deferred, pretty=True)
             copy_schemas(args.schema_dir, args.output)
+        if isinstance(error, PublicationRejected):
+            print(f"publication rejected; last-known-good remains active: {error}", file=sys.stderr)
+            return 2
         print(f"sync failed; last-known-good remains active: {error}", file=sys.stderr)
         return 1
 
@@ -214,8 +211,8 @@ def main(argv: list[str] | None = None) -> int:
                 "manifest": str(result.manifest_path),
                 "backfilled": backfilled,
                 "cadence": {
-                    "mode": cadence["mode"],
-                    "nextFullSyncAt": cadence["nextFullSyncAt"],
+                    "mode": cadence.get("mode"),
+                    "nextFullSyncAt": cadence.get("nextFullSyncAt"),
                 },
             },
             ensure_ascii=False,

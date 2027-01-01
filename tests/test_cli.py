@@ -154,3 +154,34 @@ def test_timeout_can_publish_verified_new_term(monkeypatch, tmp_path):
     assert read_json(tmp_path / "version.json")["latest"] == "1152"
     assert read_json(tmp_path / "lkg/1152/manifest.json")["provisional"] is True
     assert read_json(tmp_path / "cadence.json")["lastSource"] == "NSYSUCourseAPI"
+    assert read_json(tmp_path / "cadence.json")["lastMirrorSourceAt"] == mirror.source_version_time
+
+
+def test_repairing_history_leaves_active_semester_clocks_untouched(monkeypatch, tmp_path):
+    def direct(*, semester, **_kwargs):
+        return OfficialCrawlResult(
+            semester=semester,
+            semester_history={"1151": "115上", "1152": "115下"},
+            courses=courses(),
+            page_count=1,
+            retrieved_at=NOW,
+        )
+
+    monkeypatch.setattr(cli, "crawl_official_courses", direct)
+    args = ["sync", "--output", str(tmp_path), "--minimum-course-count", "3", "--semester"]
+    assert cli.main([*args, "1152"]) == 0
+
+    def clocks():
+        return [read_json(tmp_path / file) for file in ("cadence.json", "health.json")]
+
+    current = clocks()
+    assert cli.main([*args, "1151"]) == 0
+    assert read_json(tmp_path / "1151/version.json")["latest"] == "20260820_091500"
+    assert clocks() == current
+
+    def fail(*_args, **_kwargs):
+        raise FetchError("archive unavailable")
+
+    monkeypatch.setattr(cli, "fetch_upstream_snapshot", fail)
+    assert cli.main([*args, "1151", "--mirror-only"]) == 1
+    assert clocks() == current

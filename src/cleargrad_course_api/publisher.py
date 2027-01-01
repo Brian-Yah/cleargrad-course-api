@@ -267,6 +267,17 @@ def publish_snapshot(
         previous_source = str(previous_manifest.get("source") or "unknown")
         previous_source_base = str(previous_manifest.get("sourceBase") or snapshot.source_base)
         provisional = previous_manifest.get("provisional") is True
+        if snapshot.source_version < previous_version:
+            return PublishResult(
+                changed=False,
+                semester=snapshot.semester,
+                version=previous_version,
+                course_count=len(previous_courses),
+                source_base=previous_source_base,
+                manifest_path=previous_manifest_path,
+                source_name=previous_source,
+                ignored_reason="out_of_order_candidate",
+            )
         if (
             previous_manifest.get("sha256") == checksum
             and previous_manifest.get("rawSha256") == raw_checksum
@@ -281,17 +292,6 @@ def publish_snapshot(
                 manifest_path=previous_manifest_path,
                 source_name=previous_source,
                 ignored_reason="content_unchanged",
-            )
-        if snapshot.source_version < previous_version:
-            return PublishResult(
-                changed=False,
-                semester=snapshot.semester,
-                version=previous_version,
-                course_count=len(previous_courses),
-                source_base=previous_source_base,
-                manifest_path=previous_manifest_path,
-                source_name=previous_source,
-                ignored_reason="out_of_order_candidate",
             )
 
     current_snapshot_path = output / snapshot.semester / snapshot.source_version / "all.json"
@@ -502,16 +502,17 @@ def publish_snapshot(
         official_baseline_dir = output / "official-baseline" / snapshot.semester
         write_json(official_baseline_dir / "all.json", canonical_courses)
         write_json(official_baseline_dir / "manifest.json", manifest, pretty=True)
-    write_json(output / "health.json", {
-        "schemaVersion": SCHEMA_VERSION,
-        "status": "ok",
-        "lastSuccessfulSync": iso_utc(current_time),
-        "semester": snapshot.semester,
-        "snapshotId": snapshot.source_version,
-        "courseCount": len(canonical_courses),
-        "rawCourseCount": len(snapshot.courses),
-        "sha256": checksum,
-    }, pretty=True)
+    if snapshot.semester == latest_semester:
+        write_json(output / "health.json", {
+            "schemaVersion": SCHEMA_VERSION,
+            "status": "ok",
+            "lastSuccessfulSync": iso_utc(current_time),
+            "semester": snapshot.semester,
+            "snapshotId": snapshot.source_version,
+            "courseCount": len(canonical_courses),
+            "rawCourseCount": len(snapshot.courses),
+            "sha256": checksum,
+        }, pretty=True)
 
     return PublishResult(
         changed=True,
@@ -555,7 +556,9 @@ def hydrate_site(public_base_url: str, output: Path) -> list[str]:
     write_json(output / "version.json", root, pretty=True)
     for singleton in ("health.json", "cadence.json"):
         try:
-            (output / singleton).write_bytes(fetch_bytes(join_url(base, singleton), attempts=1))
+            (output / singleton).write_bytes(
+                fetch_bytes(join_url(base, singleton), attempts=HYDRATION_CRITICAL_ATTEMPTS)
+            )
         except FetchError:
             pass
 

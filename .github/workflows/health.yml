@@ -1,13 +1,16 @@
 name: API sync health
 on:
   schedule:
-    - cron: "37 */2 * * *"
+    # Between the normal sync checks. A delayed scheduler can miss either run.
+    - cron: "14,44 * * * *"
   workflow_dispatch:
+    inputs:
+      catch_up:
+        description: Run the regular sync if it is already due
+        type: boolean
+        default: false
 
-permissions:
-  actions: read
-  contents: write
-  issues: write
+permissions: {}
 
 concurrency:
   group: api-sync-health
@@ -16,6 +19,12 @@ concurrency:
 jobs:
   monitor:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !github.event.repository.fork
+    permissions:
+      actions: read
+      contents: write
+      issues: write
+    outputs:
+      catch_up: ${{ steps.health.outputs.catch_up }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -26,6 +35,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check published data and manage one incident issue
+        id: health
         env:
           GH_TOKEN: ${{ github.token }}
         run: python src/cleargrad_course_api/sync_health.py --publish
@@ -40,3 +50,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "chore: record API sync health" -- maintenance/sync-health.json
           git push origin "HEAD:refs/heads/$BRANCH"
+
+  catch-up:
+    needs: monitor
+    # A failed issue notification or report push must not block a verified catch-up.
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.catch_up) && needs.monitor.outputs.catch_up == 'true' }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/sync.yml

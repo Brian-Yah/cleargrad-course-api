@@ -39,23 +39,28 @@ def test_only_manage_one_bot_alert(monkeypatch):
 
 def test_publish_writes_once_and_keeps_checking(monkeypatch, tmp_path):
     report = tmp_path / "maintenance" / "sync-health.json"
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     notify = Mock()
     monkeypatch.setattr(health, "REPORT", report)
     monkeypatch.setattr(health, "notify", notify)
     monkeypatch.setattr(
-        health, "inspect_sync", lambda now, data: data.update(course_count=25)
+        health, "inspect_sync", lambda now, data: data.update(course_count=25, catch_up=True)
     )
     monkeypatch.setattr("sys.argv", ["sync_health.py"])
     health.main()
     assert not report.exists()
+    assert not output.exists()
     notify.assert_not_called()
     monkeypatch.setattr("sys.argv", ["sync_health.py", "--publish"])
     health.main()
     assert json.loads(report.read_text(encoding="utf-8"))["status"] == "ok"
+    assert output.read_text().splitlines() == ["catch_up=true"]
     monkeypatch.setattr(health, "inspect_sync", Mock(side_effect=TimeoutError))
     health.main()
     assert json.loads(report.read_text(encoding="utf-8"))["status"] == "ok"
     assert notify.call_args.args[0]["status"] == "alert"
+    assert output.read_text().splitlines()[-1] == "catch_up=false"
 
 
 def test_unavailable_endpoint(monkeypatch):
@@ -93,5 +98,49 @@ def test_sync_deadline_ignores_retry_time(monkeypatch, age, source, state, statu
     }
     monkeypatch.setattr(health, "published", pages.__getitem__)
     assert health.check(NOW)["status"] == status
+    assert not health.check(NOW)["catch_up"]  # Never override a future retry.
     pages["1151/version.json"]["latest"] = "other"
     assert health.check(NOW)["status"] == "alert"
+
+
+@pytest.mark.parametrize(
+    "mode,interval,grace", [("high", 15, 45), ("warm", 120, 120), ("quiet", 720, 360)]
+)
+def test_catch_up_precedes_freshness_alert(monkeypatch, mode, interval, grace):
+    workflow = {"state": "active"}
+    monkeypatch.setattr(health, "github", lambda path: workflow)
+    due = NOW + timedelta(minutes=interval)
+    cadence = {
+        "currentSemester": "1152",
+        "lastSource": "NSYSUOfficial",
+        "mode": mode,
+        "policy": {f"{mode}IntervalMinutes": interval, "fallbackRetryIntervalMinutes": 60},
+        "lastSuccessfulSyncAt": NOW.isoformat(),
+        "nextFullSyncAt": due.isoformat(),
+    }
+    pages = {
+        "cadence.json": cadence,
+        "1152/version.json": {"latest": "v1"},
+        "lkg/1152/manifest.json": {
+            "semester": "1152", "snapshotId": "v1",
+            "courseCount": 2748, "validationStatus": "passed",
+        },
+    }
+    monkeypatch.setattr(health, "published", pages.__getitem__)
+    assert not health.check(due - timedelta(seconds=1))["catch_up"]
+    ready = health.check(due)
+    assert ready["status"] == "ok" and ready["catch_up"]
+    late = health.check(due + timedelta(minutes=grace + 1))
+    assert late["status"] == "alert" and late["catch_up"]
+    assert late["overdue_minutes"] == grace + 1
+
+    workflow["state"] = "disabled_manually"
+    assert not health.check(due)["catch_up"]
+    workflow["state"] = "active"
+    cadence.update(lastSource="NSYSUCourseAPI", lastMirrorSourceAt=(NOW - timedelta(days=1)).isoformat())
+    stale_mirror = health.check(NOW)
+    assert stale_mirror["status"] == "alert"
+    assert not stale_mirror["catch_up"]
+    assert stale_mirror["fresh_at"] == cadence["lastMirrorSourceAt"]
+    pages["1152/version.json"]["latest"] = "v2"
+    assert not health.check(due).get("catch_up")
